@@ -7,6 +7,13 @@
 // @license      MIT
 // @icon         data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y="80" font-size="80">🐱</text></svg>
 // @match        https://chat.deepseek.com/*
+// @match        https://www.deepseek.com/*
+// @match        https://deepseek.com/*
+// @match        http://chat.deepseek.com/*
+// @match        http://www.deepseek.com/*
+// @match        http://deepseek.com/*
+// @include      *://chat.deepseek.com/*
+// @include      *://*.deepseek.com/*
 // @downloadURL  https://raw.githubusercontent.com/jiana2006/deepseek-quota-helper/main/valesa_quota_helper.user.js
 // @updateURL    https://raw.githubusercontent.com/jiana2006/deepseek-quota-helper/main/valesa_quota_helper.user.js
 // @supportURL   https://github.com/jiana2006/deepseek-quota-helper/issues
@@ -50,7 +57,7 @@
   /* ================== 样式 ================== */
   const css = `
     #valesa-pet { position: fixed; left: 0; top: 0; z-index: 99999; user-select: none;
-      will-change: transform; }
+      will-change: transform; -webkit-user-select: none; -webkit-touch-callout: none; }
     #valesa-avatar { border-radius: 50%; border: 3px solid #9db4ff;
       box-shadow: 0 4px 14px rgba(90,110,220,.35); cursor: grab; object-fit: cover;
       background: #fff; display: flex; align-items: center; justify-content: center;
@@ -68,8 +75,9 @@
     #valesa-bar { height: 6px; background: #e6ebff; border-radius: 3px; margin-top: 6px; overflow: hidden; }
     #valesa-bar > div { height: 100%; background: linear-gradient(90deg,#7f9bff,#5b6fd6); border-radius: 3px; transition: width .4s; }
     #valesa-controls { position: absolute; top: -8px; right: -8px; display: flex; gap: 4px;
-      opacity: 0; transition: opacity .2s; }
-    #valesa-pet:hover #valesa-controls { opacity: 1; }
+      opacity: 0; transition: opacity .2s; pointer-events: none; }
+    #valesa-pet:hover #valesa-controls { opacity: 1; pointer-events: auto; }
+    #valesa-controls.force-show { opacity: 1; pointer-events: auto; }
     #valesa-controls button { width: 22px; height: 22px; border-radius: 50%; border: none;
       background: #fff; color: #5b6fd6; font-size: 12px; cursor: pointer; line-height: 1;
       box-shadow: 0 2px 6px rgba(90,110,220,.35); display: flex; align-items: center; justify-content: center; }
@@ -224,6 +232,8 @@
   let dragStartX = 0, dragStartY = 0, lastX = 0, lastY = 0, dragT0 = 0;
   let downX = 0, downY = 0; // 按下初始位置，用于判定"是否移动过"
   let lastClickWasQuota = false; // 上次点击是否弹的额度（实现交替：额度 ↔ 台词）
+  let longPressTimer = null; // 长按呼出工具条（触屏没有 hover）
+  const controls = document.getElementById('valesa-controls');
   function onDown(e) {
     if (e.target.closest('#valesa-controls')) return;
     const p = e.touches ? e.touches[0] : e;
@@ -233,6 +243,14 @@
     lastX = p.clientX; lastY = p.clientY;
     downX = p.clientX; downY = p.clientY;
     avatar.classList.add('dragging');
+    // 触屏：长按 500ms 呼出工具条
+    if (e.touches) {
+      clearTimeout(longPressTimer);
+      longPressTimer = setTimeout(() => {
+        controls.classList.toggle('force-show');
+        playPop();
+      }, 500);
+    }
   }
   function onMove(e) {
     if (!isDragging) return;
@@ -247,10 +265,13 @@
     if (!isDragging) return;
     isDragging = false;
     avatar.classList.remove('dragging');
+    clearTimeout(longPressTimer); // 清理长按定时器
     const p = e.changedTouches ? e.changedTouches[0] : e;
     const dur = Date.now() - dragT0;
     const movedDist = Math.hypot(p.clientX - downX, p.clientY - downY);
-    if (dur < 300 && movedDist < 6) {
+    const isTouch = !!e.changedTouches;
+    const clickDist = isTouch ? 14 : 6; // 触屏手指抖动大，放宽阈值
+    if (dur < 400 && movedDist < clickDist) {
       // 点击 → 交替弹：剩余次数 ↔ 用户自定义台词
       velX = 0; velY = 0;
       if (!lastClickWasQuota) {
@@ -274,7 +295,8 @@
   document.addEventListener('mouseup', onUp);
   avatar.addEventListener('touchstart', onDown, { passive: false });
   document.addEventListener('touchmove', onMove, { passive: false });
-  document.addEventListener('touchend', onUp);
+  document.addEventListener('touchend', onUp, { passive: false });
+  avatar.addEventListener('touchcancel', onUp);
 
   /* ================== 控制按钮 ================== */
   document.getElementById('valesa-hide').addEventListener('click', e => {
