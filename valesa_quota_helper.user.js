@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DeepSeek 额度小助手 · Valesa
 // @namespace    valesa-quota-helper
-// @version      2.1.1
+// @version      3.0.0
 // @description  每次对话后提醒你还剩多少次 DeepSeek 使用机会；萌宠带物理引擎、台词气泡、自定义头像与大小
 // @author       jiana2006
 // @license      MIT
@@ -34,6 +34,8 @@
   let avatarSize = GM_getValue('valesa_size', 64);   // 头像大小（px）
   let total = GM_getValue('valesa_total', DEFAULT_TOTAL);
   let used  = GM_getValue('valesa_used', 0);
+  let resetAt = GM_getValue('valesa_resetAt', 0);    // 额度恢复时间戳（从官网弹窗抓取）
+  let totalLearned = GM_getValue('valesa_totalLearned', 0); // 是否已从真实触顶反推过总额度
 
   const DEFAULT_TIPS = ['喵喵喵~', '今天也要加油聊天哦！', '点我干嘛？(｡･ω･｡)', '还剩几次机会，心里有数嘛？'];
   let tips = JSON.parse(GM_getValue('valesa_tips', JSON.stringify(DEFAULT_TIPS)));
@@ -46,6 +48,17 @@
     if (v !== null && +v > 0) { total = +v; GM_setValue('valesa_total', total); showQuota(); }
   });
   GM_registerMenuCommand('重置计数', reset);
+  GM_registerMenuCommand('查看嗅探到的额度数据', () => {
+    const s = GM_getValue('valesa_lastSniff', '（还没抓取到）');
+    alert('接口里抓到的额度字段：\n' + s + '\n\n真实额度：' + (totalLearned ? total + ' 次/天（已从官方触顶反推）' : '未知（仍为估算 ' + total + '）') +
+      (resetAt ? '\n恢复时间：' + new Date(resetAt).toLocaleString() : ''));
+  });
+  GM_registerMenuCommand('清除「已学习额度」（改回估算模式）', () => {
+    totalLearned = 0; GM_setValue('valesa_totalLearned', 0);
+    total = DEFAULT_TOTAL; GM_setValue('valesa_total', DEFAULT_TOTAL);
+    resetAt = 0; GM_setValue('valesa_resetAt', 0);
+    showBubble('已恢复估算模式，总额度重置为 ' + DEFAULT_TOTAL);
+  });
   GM_registerMenuCommand('手动校正已用次数', () => {
     const v = prompt('已使用次数', used);
     if (v !== null && +v >= 0) { used = +v; GM_setValue('valesa_used', used); showQuota(); }
@@ -184,14 +197,30 @@
       lastClickWasQuota = false; // 气泡消失后重置：下次点击先弹剩余次数
     }, 3000);
   }
+  function fmtCountdown(ms) {
+    if (ms <= 0) return '';
+    const h = Math.floor(ms / 3600000), m = Math.floor(ms % 3600000 / 60000);
+    if (h > 0) return `${h} 小时 ${m} 分`;
+    return `${m} 分钟`;
+  }
+  function fmtClock(ts) {
+    const d = new Date(ts);
+    const p = n => String(n).padStart(2, '0');
+    return `${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
   function showQuota() {
     const left = Math.max(0, total - used);
     let tone = '';
-    if (left <= 0) tone = '<br>呜……额度用完了，快去充值/重置吧 🥺';
+    if (left <= 0) {
+      tone = resetAt && resetAt > Date.now()
+        ? `<br>额度已用完 🥺 约 <b>${fmtCountdown(resetAt - Date.now())}</b> 后（${fmtClock(resetAt)}）恢复`
+        : '<br>额度用完了，等待官方恢复吧 🥺';
+    }
     else if (left <= 5) tone = '<br>快用完啦，省着点用哦！';
     else if (left <= 15) tone = '<br>额度过半偏多，注意节制～';
     else tone = '<br>今天状态不错，继续聊吧！';
-    showBubble(`主人，已用 <b>${used}</b> / ${total} 次<br>还剩 <b>${left}</b> 次对话机会${tone}`);
+    const totalTxt = totalLearned ? `${total}` : `~${total}`;
+    showBubble(`主人，已用 <b>${used}</b> / ${totalTxt} 次<br>还剩 <b>${left}</b> 次对话机会${tone}`);
   }
   function nextTip() {
     if (!tips.length) return '点我干嘛？';
@@ -200,6 +229,137 @@
     GM_setValue('valesa_tipIndex', tipIndex);
     return t;
   }
+
+  /* ================== 真实额度：抓官网弹窗 + 自动恢复 ================== */
+  // DeepSeek 没有公开额度 API，但触顶时页面会弹出：
+  //   「您已达到今日使用上限。您的配额将在晚上10:23重置。」
+  //   「服务器繁忙，使用额度已达上限，将于2026年11月17日01:00恢复」
+  // 这里在页面里实时监听这些文案，解析真实恢复时间，并反推真实每日额度。
+  const MINUTE_WORDS = { '凌晨': 0, '早上': 0, '上午': 0, '中午': 12, '下午': 12, '傍晚': 18, '晚上': 12, '夜里': 0 };
+
+  function parseResetTime(text, now) {
+    now = now || Date.now();
+    const base = new Date(now);
+    // 形如：将于2026年11月17日01:00恢复
+    let m = text.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日\s*(\d{1,2})\s*[:：]\s*(\d{2})/);
+    if (m) {
+      return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], 0, 0).getTime();
+    }
+    // 形如：配额将在晚上10:23重置 / 明日01:00恢复
+    m = text.match(/(凌晨|早上|上午|中午|下午|傍晚|晚上|夜里)?\s*(\d{1,2})\s*[:：]\s*(\d{2})\s*(?:重置|恢复)/);
+    if (m) {
+      let h = +m[2];
+      const min = +m[3];
+      if (m[1]) {
+        const off = MINUTE_WORDS[m[1]];
+        h = off === 12 ? (h % 12) + 12 : (h === 12 ? 0 : h % 12);
+      }
+      const d = new Date(base.getFullYear(), base.getMonth(), base.getDate(), h, min, 0, 0);
+      if (d.getTime() <= now) d.setDate(d.getDate() + 1); // 已过则算明天
+      return d.getTime();
+    }
+    // 形如：将于 X 小时后恢复
+    m = text.match(/(\d{1,2})\s*个?\s*小时\s*后\s*(?:重置|恢复)/);
+    if (m) return now + (+m[1]) * 3600000;
+    return 0;
+  }
+
+  const QUOTA_PATTERNS = [
+    /使用额度已达上限/,
+    /配额[已]?达到?上限/,
+    /已达到今日使用上限/,
+    /usage limit reached/i,
+    /quota (?:will )?reset/i
+  ];
+
+  let lastQuotaHit = 0;
+  function handleQuotaText(text) {
+    if (!text || text.length > 400) return;              // 只看短文本（弹窗/提示条）
+    if (!QUOTA_PATTERNS.some(p => p.test(text))) return;
+    if (Date.now() - lastQuotaHit < 10000) return;        // 10 秒内去重
+    lastQuotaHit = Date.now();
+
+    const ts = parseResetTime(text);
+    if (ts) {
+      resetAt = ts;
+      GM_setValue('valesa_resetAt', ts);
+    }
+    // 反推真实额度：触顶时 used 就是真实每日上限
+    if (!totalLearned && used > 0) {
+      total = used;
+      totalLearned = 1;
+      GM_setValue('valesa_total', total);
+      GM_setValue('valesa_totalLearned', 1);
+    }
+    showBubble(`⚠️ 官方提示额度已用完<br>` +
+      (ts ? `约 <b>${fmtCountdown(ts - Date.now())}</b> 后（${fmtClock(ts)}）恢复` : '等待官方恢复') +
+      (totalLearned ? `<br>已记录你的真实额度：${total} 次/天` : ''));
+  }
+
+  // 监听页面文本变化（弹窗、toast、提示条都会触发）
+  let scanTimer = null;
+  function scanTexts() {
+    if (scanTimer) return;
+    scanTimer = setTimeout(() => {
+      scanTimer = null;
+      try {
+        // 只扫弹窗/提示类容器，避免全局 textContent 太重
+        const nodes = document.querySelectorAll('[role="dialog"], [class*="toast" i], [class*="modal" i], [class*="alert" i], [class*="limit" i]');
+        nodes.forEach(n => handleQuotaText(n.innerText));
+      } catch (e) {}
+    }, 400);
+  }
+  new MutationObserver(scanTexts).observe(document.body, { childList: true, subtree: true, characterData: true });
+
+  // 自动恢复：到达官方给的恢复时间后自动把计数归零
+  function checkAutoReset() {
+    if (!resetAt) return;
+    if (Date.now() >= resetAt) {
+      used = 0;
+      resetAt = 0;
+      GM_setValue('valesa_used', 0);
+      GM_setValue('valesa_resetAt', 0);
+      showBubble('额度已自动恢复啦，新的一天开始～ ☀️');
+    }
+  }
+  checkAutoReset();
+  setInterval(checkAutoReset, 30000); // 每 30 秒检查一次是否到恢复时间
+
+  // 额外尝试：拦截接口响应，嗅探服务端返回的额度字段（拿得到就用，拿不到不影响）
+  (function hookFetch() {
+    const origFetch = window.fetch;
+    if (!origFetch) return;
+    window.fetch = function (...args) {
+      return origFetch.apply(this, args).then(res => {
+        try {
+          const url = (args[0] && (args[0].url || args[0])) || '';
+          if (/deepseek\.com/.test(String(url))) {
+            res.clone().json().then(data => {
+              const found = {};
+              (function walk(o, depth) {
+                if (!o || typeof o !== 'object' || depth > 4) return;
+                for (const k in o) {
+                  const v = o[k];
+                  if (typeof v === 'number' && /^(quota|quota_limit|usage_limit|daily_limit|limit_count|remaining|remaining_count|used_count|used)$/i.test(k)) found[k] = v;
+                  else if (v && typeof v === 'object') walk(v, depth + 1);
+                }
+              })(data, 0);
+              if (Object.keys(found).length) GM_setValue('valesa_lastSniff', JSON.stringify(found));
+              const lim = found.quota_limit || found.usage_limit || found.daily_limit || found.limit_count;
+              const rem = found.remaining !== undefined ? found.remaining : (found.remaining_count !== undefined ? found.remaining_count : undefined);
+              if (typeof lim === 'number' && lim > 0 && typeof rem === 'number') {
+                total = lim; totalLearned = 1; used = Math.max(0, lim - rem);
+                GM_setValue('valesa_total', total);
+                GM_setValue('valesa_totalLearned', 1);
+                GM_setValue('valesa_used', used);
+              }
+            }).catch(() => {});
+          }
+        } catch (e) {}
+        return res;
+      });
+    };
+  })();
 
   /* ================== 物理引擎（惯性 + 碰撞反弹） ================== */
   let posX = parseInt(GM_getValue('valesa_posX', '20'), 10) || 20;
