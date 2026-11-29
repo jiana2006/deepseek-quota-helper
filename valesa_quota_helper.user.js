@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DeepSeek 额度小助手 · Valesa
 // @namespace    valesa-quota-helper
-// @version      3.0.0
+// @version      3.0.1
 // @description  每次对话后提醒你还剩多少次 DeepSeek 使用机会；萌宠带物理引擎、台词气泡、自定义头像与大小
 // @author       jiana2006
 // @license      MIT
@@ -209,12 +209,20 @@
     return `${p(d.getHours())}:${p(d.getMinutes())}`;
   }
   function showQuota() {
+    // 估算模式下若已用超过估算值，说明估算偏小：自动抬高估算值，避免假警报
+    if (!totalLearned && used >= total) {
+      total = used + Math.max(10, Math.round(used * 0.2));
+      GM_setValue('valesa_total', total);
+    }
     const left = Math.max(0, total - used);
     let tone = '';
     if (left <= 0) {
       tone = resetAt && resetAt > Date.now()
         ? `<br>额度已用完 🥺 约 <b>${fmtCountdown(resetAt - Date.now())}</b> 后（${fmtClock(resetAt)}）恢复`
         : '<br>额度用完了，等待官方恢复吧 🥺';
+    }
+    else if (!totalLearned && left <= 5) {
+      tone = `<br>快接近估算上限了<br><b>建议</b>：点油猴菜单「设置总次数」填真实额度，或等触顶后自动校准`;
     }
     else if (left <= 5) tone = '<br>快用完啦，省着点用哦！';
     else if (left <= 15) tone = '<br>额度过半偏多，注意节制～';
